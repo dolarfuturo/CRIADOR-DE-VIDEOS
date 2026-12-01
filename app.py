@@ -1,12 +1,12 @@
 import os
 import re
+import json
 import shutil
 import asyncio
 import tempfile
 import subprocess
 import streamlit as st
 import edge_tts
-from pydub import AudioSegment
 
 st.set_page_config(page_title="Gerador de Vídeos por Cenas", page_icon="🎬", layout="centered")
 
@@ -36,7 +36,7 @@ with st.sidebar:
 
 LARGURA, ALTURA = (1080, 1920) if "9:16" in formato else (1920, 1080)
 FPS = 30
-PAUSA_ENTRE_CENAS_MS = 180
+PAUSA_ENTRE_CENAS_SEG = 0.18
 
 
 def parsear_cenas(texto: str):
@@ -52,7 +52,6 @@ def parsear_cenas(texto: str):
 
 def mapear_imagens_por_numero(arquivos_enviados):
     mapa_num = {}
-    sem_numero = []
     for arq in arquivos_enviados:
         nome_base = os.path.splitext(arq.name)[0]
         nums = [int(n) for n in re.findall(r"\d+", nome_base)]
@@ -60,9 +59,21 @@ def mapear_imagens_por_numero(arquivos_enviados):
             num = nums[0]
             if num not in mapa_num:
                 mapa_num[num] = arq
-        else:
-            sem_numero.append(arq)
-    return mapa_num, sem_numero
+    return mapa_num
+
+
+def obter_duracao_audio(caminho_audio: str) -> float:
+    cmd = [
+        "ffprobe",
+        "-v", "error",
+        "-show_entries", "format=duration",
+        "-of", "json",
+        caminho_audio,
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    dados = json.loads(res.stdout)
+    dur = float(dados["format"]["duration"])
+    return max(dur, 0.5)
 
 
 def formatar_tempo_srt(segundos: float) -> str:
@@ -149,8 +160,8 @@ if cenas_parseadas:
     st.write(f"**Cenas identificadas no roteiro:** {len(cenas_parseadas)}")
 
 if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=True):
-    if not shutil.which("ffmpeg"):
-        st.error("FFmpeg não encontrado no sistema. Verifique o arquivo packages.txt.")
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        st.error("FFmpeg/FFprobe não encontrado no sistema. Verifique o arquivo packages.txt.")
         st.stop()
 
     if not cenas_parseadas:
@@ -161,7 +172,7 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
         st.error("Envie pelo menos uma imagem antes de gerar o vídeo.")
         st.stop()
 
-    mapa_imgs, _ = mapear_imagens_por_numero(imagens_enviadas)
+    mapa_imgs = mapear_imagens_por_numero(imagens_enviadas)
     faltando = [num for num, _ in cenas_parseadas if num not in mapa_imgs]
     if faltando:
         st.error(
@@ -177,12 +188,11 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
         clipes = []
         entradas_srt = []
         tempo_acumulado = 0.0
-        pausa_seg = PAUSA_ENTRE_CENAS_MS / 1000.0
         contador_srt = 1
         total_cenas = len(cenas_parseadas)
 
         for idx_loop, (num_cena, fala) in enumerate(cenas_parseadas, start=1):
-            status_box.info(f"Processando Cena {num_cena} ({idx_loop}/{total_cenas})...")
+            status_box.info(f"A processar Cena {num_cena} ({idx_loop}/{total_cenas})...")
             arq_img = mapa_imgs[num_cena]
             ext_img = os.path.splitext(arq_img.name)[1] or ".jpg"
             caminho_img = os.path.join(tmpdir, f"img_{num_cena}{ext_img}")
@@ -190,14 +200,10 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
                 f.write(arq_img.getbuffer())
 
             mp3_path = os.path.join(tmpdir, f"cena_{num_cena}.mp3")
-            wav_path = os.path.join(tmpdir, f"cena_{num_cena}.wav")
             mp4_path = os.path.join(tmpdir, f"cena_{num_cena}.mp4")
 
             rodar_async(gerar_audio_cena(fala, mp3_path, voz, velocidade))
-            audio_seg = AudioSegment.from_mp3(mp3_path)
-            audio_seg.export(wav_path, format="wav")
-
-            dur = max(len(audio_seg) / 1000.0, 0.5)
+            dur = obter_duracao_audio(mp3_path)
             frames_totais = max(int(dur * FPS), 1)
 
             blocos_leg = quebrar_linhas_legenda(fala, max_chars=32 if LARGURA < ALTURA else 48)
@@ -223,7 +229,7 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
             cmd_cena = [
                 "ffmpeg", "-y",
                 "-loop", "1", "-i", caminho_img,
-                "-i", wav_path,
+                "-i", mp3_path,
                 "-vf", vf,
                 "-t", f"{dur:.3f}",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
@@ -233,10 +239,10 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
             subprocess.run(cmd_cena, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
             clipes.append(mp4_path)
 
-            tempo_acumulado += dur + pausa_seg
+            tempo_acumulado += dur + PAUSA_ENTRE_CENAS_SEG
             barra.progress(int((idx_loop / total_cenas) * 80), text=f"Cena {num_cena} concluída...")
 
-        status_box.info("Unindo cenas e finalizando o vídeo...")
+        status_box.info("A unir cenas e a finalizar o vídeo...")
         lista_txt = os.path.join(tmpdir, "lista.txt")
         with open(lista_txt, "w", encoding="utf-8") as f:
             for c in clipes:
