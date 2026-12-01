@@ -76,29 +76,6 @@ def obter_duracao_audio(caminho_audio: str) -> float:
     return max(dur, 0.5)
 
 
-def quebrar_linhas_legenda(texto: str, max_chars: int = 24):
-    palavras = texto.split()
-    linhas = []
-    linha_atual = ""
-
-    for p in palavras:
-        teste = f"{linha_atual} {p}".strip()
-        if len(teste) <= max_chars:
-            linha_atual = teste
-        else:
-            if linha_atual:
-                linhas.append(linha_atual)
-            linha_atual = p
-
-    if linha_atual:
-        linhas.append(linha_atual)
-
-    blocos = []
-    for i in range(0, len(linhas), 2):
-        blocos.append("\n".join(linhas[i : i + 2]))
-    return blocos
-
-
 def formatar_tempo_ass(segundos: float) -> str:
     cs_totais = max(int(round(segundos * 100)), 0)
     h = cs_totais // 360000
@@ -188,7 +165,7 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
 
     with tempfile.TemporaryDirectory() as tmpdir:
         clipes = []
-        entradas_leg = []
+        entradas_dinamicas = []
         tempo_acumulado = 0.0
         total_cenas = len(cenas_parseadas)
 
@@ -207,17 +184,20 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
             dur = obter_duracao_audio(mp3_path)
             frames_totais = max(int(dur * FPS), 1)
 
-            blocos_leg = quebrar_linhas_legenda(fala, max_chars=24 if LARGURA < ALTURA else 44)
-            total_chars = sum(len(b.replace("\n", " ")) for b in blocos_leg) or 1
-            cursor_cena = tempo_acumulado
+            # Pequenos trechos de até 3 palavras para acompanhar a fala no ritmo
+            palavras = fala.split()
+            pedacos = [
+                " ".join(palavras[i : i + 3])
+                for i in range(0, len(palavras), 3)
+            ]
+            total_letras = sum(len(p) for p in pedacos) or 1
+            inicio_pedaco = tempo_acumulado
 
-            for b in blocos_leg:
-                chars_b = len(b.replace("\n", " "))
-                dur_bloco = dur * (chars_b / total_chars)
-                inicio_b = cursor_cena
-                fim_b = min(cursor_cena + dur_bloco, tempo_acumulado + dur)
-                entradas_leg.append((inicio_b, fim_b, b))
-                cursor_cena = fim_b
+            for ped in pedacos:
+                dur_ped = dur * (len(ped) / total_letras)
+                fim_ped = min(inicio_pedaco + dur_ped, tempo_acumulado + dur)
+                entradas_dinamicas.append((inicio_pedaco, fim_ped, ped))
+                inicio_pedaco = fim_ped
 
             vf = (
                 f"scale={LARGURA}:{ALTURA}:force_original_aspect_ratio=increase,"
@@ -260,13 +240,14 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
         if usar_legendas:
             ass_path = os.path.join(tmpdir, "legendas.ass")
 
-            fonte_ass = int(tamanho_fonte * 2.35) if LARGURA < ALTURA else int(tamanho_fonte * 1.8)
-            margem_v_ass = int(altura_legenda * 2.1) if LARGURA < ALTURA else int(altura_legenda * 1.2)
-            espessura_caixa = 18 if LARGURA < ALTURA else 12
+            # Posição bem baixa no rodapé e tamanho compacto/legível
+            margem_v_ass = max(70, min(int(altura_legenda * 0.9), 220)) if LARGURA < ALTURA else 60
+            fonte_ass = max(32, min(int(tamanho_fonte * 1.9), 54)) if LARGURA < ALTURA else 36
+            espessura_caixa = 12 if LARGURA < ALTURA else 8
 
             cor_texto = "&H00FFFFFF"        # Branco puro
-            cor_caixa = "&H28000000"        # Fundo escuro bem contrastado (~84% opaco)
-            cor_borda_caixa = "&H28000000"
+            cor_caixa = "&H38000000"        # Caixa escura bem legível (~78% opaca)
+            cor_borda_caixa = "&H38000000"
 
             cabecalho_ass = f"""[Script Info]
 ScriptType: v4.00+
@@ -277,7 +258,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: CaixaRodape,DejaVu Sans,{fonte_ass},{cor_texto},{cor_texto},{cor_borda_caixa},{cor_caixa},-1,0,0,0,100,100,0,0,3,{espessura_caixa},0,2,70,70,{margem_v_ass},1
+Style: RodapeCaixa,DejaVu Sans,{fonte_ass},{cor_texto},{cor_texto},{cor_borda_caixa},{cor_caixa},-1,0,0,0,100,100,0,0,3,{espessura_caixa},0,2,60,60,{margem_v_ass},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -285,9 +266,8 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
             with open(ass_path, "w", encoding="utf-8") as f:
                 f.write(cabecalho_ass)
-                for ini, fim, txt in entradas_leg:
-                    txt_ass = txt.replace("\n", "\\N")
-                    f.write(f"Dialogue: 0,{formatar_tempo_ass(ini)},{formatar_tempo_ass(fim)},CaixaRodape,,0,0,0,,{txt_ass}\n")
+                for ini, fim, ped in entradas_dinamicas:
+                    f.write(f"Dialogue: 0,{formatar_tempo_ass(ini)},{formatar_tempo_ass(fim)},RodapeCaixa,,0,0,0,,{ped}\n")
 
             ass_escaped = ass_path.replace("\\", "/").replace(":", "\\:")
             subprocess.run(
