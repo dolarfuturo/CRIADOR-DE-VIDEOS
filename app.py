@@ -13,7 +13,6 @@ st.set_page_config(page_title="Gerador de Vídeos por Cenas", page_icon="🎬", 
 st.title("🎬 Gerador de Vídeos por Cenas")
 st.caption("Envie o roteiro numerado + imagens das cenas para gerar o vídeo com narração e legendas.")
 
-# --- Configurações na barra lateral ---
 with st.sidebar:
     st.header("⚙️ Configurações")
     voz = st.selectbox(
@@ -39,7 +38,7 @@ LARGURA, ALTURA = (1080, 1920) if "9:16" in formato else (1920, 1080)
 FPS = 30
 PAUSA_ENTRE_CENAS_MS = 180
 
-# --- Funções auxiliares ---
+
 def parsear_cenas(texto: str):
     padrao = re.compile(r"(?is)cena\s*(\d+)\s*:\s*(.*?)(?=(?:\ncena\s*\d+\s*:)|\Z)")
     encontrados = padrao.findall(texto.strip())
@@ -50,21 +49,21 @@ def parsear_cenas(texto: str):
             mapa[int(num_str)] = fala_limpa
     return sorted(mapa.items(), key=lambda x: x[0])
 
+
 def mapear_imagens_por_numero(arquivos_enviados):
-    # Mapeia número extraído do nome do arquivo (ex: 1.jpg, cena_2.png -> {1: file, 2: file})
     mapa_num = {}
     sem_numero = []
     for arq in arquivos_enviados:
         nome_base = os.path.splitext(arq.name)[0]
         nums = [int(n) for n in re.findall(r"\d+", nome_base)]
         if nums:
-            # Usa o primeiro número encontrado no nome do arquivo
             num = nums[0]
             if num not in mapa_num:
                 mapa_num[num] = arq
         else:
             sem_numero.append(arq)
     return mapa_num, sem_numero
+
 
 def formatar_tempo_srt(segundos: float) -> str:
     ms_totais = max(int(round(segundos * 1000)), 0)
@@ -75,6 +74,7 @@ def formatar_tempo_srt(segundos: float) -> str:
     segs = resto // 1000
     ms = resto % 1000
     return f"{horas:02d}:{minutos:02d}:{segs:02d},{ms:03d}"
+
 
 def quebrar_linhas_legenda(texto: str, max_chars: int = 32):
     palavras = texto.split()
@@ -96,9 +96,11 @@ def quebrar_linhas_legenda(texto: str, max_chars: int = 32):
         agrupados.append("\n".join(blocos[i : i + 2]))
     return agrupados
 
+
 async def gerar_audio_cena(texto: str, caminho_mp3: str, voz_escolhida: str, rate_escolhido: str):
     com = edge_tts.Communicate(text=texto, voice=voz_escolhida, rate=rate_escolhido)
     await com.save(caminho_mp3)
+
 
 def rodar_async(coro):
     try:
@@ -111,7 +113,7 @@ def rodar_async(coro):
         pass
     return asyncio.run(coro)
 
-# --- Área 1: Entrada do Roteiro ---
+
 st.subheader("1️⃣ Roteiro por Cenas")
 aba_colar, aba_arquivo = st.tabs(["✍️ Colar Roteiro", "📄 Enviar arquivo .txt"])
 
@@ -134,24 +136,21 @@ if arquivo_roteiro is not None:
     texto_roteiro_final = arquivo_roteiro.read().decode("utf-8", errors="ignore")
     st.success(f"Arquivo '{arquivo_roteiro.name}' carregado!")
 
-# --- Área 2: Upload das Imagens ---
 st.subheader("2️⃣ Upload das Imagens")
-st.info("Dica: nomeie as imagens com o número da cena (ex.: `1.jpg`, `2.png`, `cena_3.jpg`).")
+st.info("Nomeie as imagens com o número da cena (ex.: `1.jpg`, `2.png`, `cena_3.jpg`).")
 imagens_enviadas = st.file_uploader(
     "Selecione todas as imagens das cenas",
     type=["jpg", "jpeg", "png", "webp"],
     accept_multiple_files=True,
 )
 
-# --- Pré-validação visual ---
 cenas_parseadas = parsear_cenas(texto_roteiro_final)
 if cenas_parseadas:
     st.write(f"**Cenas identificadas no roteiro:** {len(cenas_parseadas)}")
 
-# --- Botão principal de geração ---
 if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=True):
     if not shutil.which("ffmpeg"):
-        st.error("FFmpeg não encontrado no sistema. Verifique o arquivo packages.txt ou a instalação.")
+        st.error("FFmpeg não encontrado no sistema. Verifique o arquivo packages.txt.")
         st.stop()
 
     if not cenas_parseadas:
@@ -201,7 +200,6 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
             dur = max(len(audio_seg) / 1000.0, 0.5)
             frames_totais = max(int(dur * FPS), 1)
 
-            # Sincroniza legendas da cena
             blocos_leg = quebrar_linhas_legenda(fala, max_chars=32 if LARGURA < ALTURA else 48)
             total_chars = sum(len(b.replace("\n", " ")) for b in blocos_leg) or 1
             cursor_cena = tempo_acumulado
@@ -266,7 +264,6 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
                 f"OutlineColour=&H00000000,BackColour=&H80000000,"
                 f"BorderStyle=4,Outline=2,Shadow=0,MarginV={altura_legenda},Alignment=2"
             )
-            # Escapa caminho do srt para o filtro subtitles do ffmpeg
             srt_escaped = srt_path.replace("\\", "/").replace(":", "\\:")
             subprocess.run(
                 [
@@ -290,7 +287,6 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
         barra.progress(100, text="Vídeo gerado com sucesso!")
         status_box.success("Pronto! Assista abaixo ou clique no botão para baixar.")
 
-# --- Preview e Botão de Download persistente ---
 if "video_pronto_bytes" in st.session_state:
     st.video(st.session_state["video_pronto_bytes"])
     st.download_button(
