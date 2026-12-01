@@ -21,6 +21,12 @@ CORES_LETRA = {
     "Preto": "&H00000000",
 }
 
+CORES_DESTAQUE = {
+    "Amarelo": "&H00FFFF&",
+    "Ciano": "&HFFFF00&",
+    "Verde": "&H00FF00&",
+}
+
 CORES_FUNDO = {
     "Preto (forte)": "&H28000000",
     "Preto (médio)": "&H66000000",
@@ -56,11 +62,22 @@ with st.sidebar:
         help="Use [ultrapassagem], [zoom_in], [zoom_out], [pan_dir] ou [pan_esq] no roteiro para definir por cena.",
     )
     usar_legendas = st.checkbox("Embutir legendas no vídeo", value=True)
-    palavras_por_bloco = st.slider("Palavras por legenda", min_value=1, max_value=3, value=2)
-    cor_letra_nome = st.selectbox("Cor da letra", list(CORES_LETRA.keys()), index=0)
-    cor_fundo_nome = st.selectbox("Cor de fundo da legenda", list(CORES_FUNDO.keys()), index=0)
-    tamanho_fonte = st.slider("Tamanho da legenda", min_value=14, max_value=30, value=19)
-    altura_legenda = st.slider("Altura da legenda (MarginV)", min_value=30, max_value=260, value=75)
+    estilo_legenda = st.selectbox(
+        "Estilo de legenda",
+        ["Destaque branco/amarelo", "Cor sólida simples"],
+        index=0,
+        help="Destaque branco/amarelo mantém a frase estável e acende a palavra falada na cor de destaque.",
+    )
+    cor_destaque_nome = st.selectbox(
+        "Cor da palavra ativa",
+        list(CORES_DESTAQUE.keys()),
+        index=0,
+    )
+    palavras_por_bloco = st.slider("Palavras por legenda", min_value=1, max_value=4, value=3)
+    cor_letra_nome = st.selectbox("Cor base da letra", list(CORES_LETRA.keys()), index=0)
+    cor_fundo_nome = st.selectbox("Cor de fundo da legenda", list(CORES_FUNDO.keys()), index=5)
+    tamanho_fonte = st.slider("Tamanho da legenda", min_value=14, max_value=30, value=20)
+    altura_legenda = st.slider("Altura da legenda (MarginV)", min_value=30, max_value=260, value=110)
     ajuste_sync_ms = st.slider("Ajuste fino da legenda (ms)", min_value=-350, max_value=350, value=-80, step=10)
 
 LARGURA, ALTURA = (1080, 1920) if "9:16" in formato else (1920, 1080)
@@ -161,6 +178,11 @@ def formatar_tempo_ass(segundos: float) -> str:
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
+def escapar_ass_texto(texto: str) -> str:
+    limpo = " ".join(texto.replace("{", "").replace("}", "").split())
+    return limpo
+
+
 async def gerar_audio_e_tempos(texto: str, caminho_mp3: str, voz_escolhida: str, rate_escolhido: str):
     """Gera o MP3 e captura o tempo real de cada palavra falada."""
     com = edge_tts.Communicate(text=texto, voice=voz_escolhida, rate=rate_escolhido)
@@ -174,7 +196,7 @@ async def gerar_audio_e_tempos(texto: str, caminho_mp3: str, voz_escolhida: str,
             elif tipo == "WordBoundary":
                 ini_s = chunk.get("offset", 0) / 10_000_000.0
                 dur_s = chunk.get("duration", 0) / 10_000_000.0
-                palavra = (chunk.get("text") or "").strip()
+                palavra = " ".join((chunk.get("text") or "").strip().split())
                 if palavra:
                     eventos_palavras.append((ini_s, ini_s + max(dur_s, 0.06), palavra))
 
@@ -201,24 +223,49 @@ def montar_legendas_da_cena(
     offset_cena: float,
     tamanho_grupo: int,
     ajuste_seg: float,
+    modo_destaque: bool = True,
+    cor_destaque_ass: str = "&H00FFFF&",
 ):
     entradas = []
     escala = dur_clipe_real / max(dur_mp3, 0.01)
 
     if eventos_palavras:
-        for i in range(0, len(eventos_palavras), tamanho_grupo):
-            grupo = eventos_palavras[i : i + tamanho_grupo]
-            texto_grupo = " ".join(p[2] for p in grupo)
+        palavras_ajustadas = []
+        for ini_raw, fim_raw, pal in eventos_palavras:
+            ini_rel = max(0.0, min((ini_raw * escala) + ajuste_seg, dur_clipe_real))
+            fim_rel = max(ini_rel + 0.06, min((fim_raw * escala) + ajuste_seg, dur_clipe_real))
+            palavras_ajustadas.append((ini_rel, fim_rel, escapar_ass_texto(pal)))
 
-            ini_rel = (grupo[0][0] * escala) + ajuste_seg
-            fim_rel = (grupo[-1][1] * escala) + ajuste_seg
+        for i in range(0, len(palavras_ajustadas), tamanho_grupo):
+            grupo = palavras_ajustadas[i : i + tamanho_grupo]
+            if not grupo:
+                continue
 
-            ini_rel = max(0.0, min(ini_rel, dur_clipe_real))
-            fim_rel = max(ini_rel + 0.08, min(fim_rel, dur_clipe_real))
+            if not modo_destaque:
+                texto_grupo = " ".join(p[2] for p in grupo)
+                ini_bloco = grupo[0][0]
+                fim_bloco = max(grupo[-1][1], ini_bloco + 0.08)
+                entradas.append((offset_cena + ini_bloco, offset_cena + fim_bloco, texto_grupo))
+            else:
+                # Mantém a frase estável no bloco e acende cada palavra na cor de destaque na hora da fala
+                for idx_ativa, (ini_p, fim_p, _) in enumerate(grupo):
+                    ini_passo = ini_p
+                    if idx_ativa + 1 < len(grupo):
+                        fim_passo = max(ini_passo + 0.05, grupo[idx_ativa + 1][0])
+                    else:
+                        fim_passo = max(fim_p, ini_passo + 0.08)
 
-            entradas.append((offset_cena + ini_rel, offset_cena + fim_rel, texto_grupo))
+                    partes_formatadas = []
+                    for j, (_, _, pal_j) in enumerate(grupo):
+                        if j == idx_ativa:
+                            partes_formatadas.append(f"{{\\c{cor_destaque_ass}}}{pal_j}")
+                        else:
+                            partes_formatadas.append(f"{{\\c&HFFFFFF&}}{pal_j}")
+
+                    linha_ass = " ".join(partes_formatadas)
+                    entradas.append((offset_cena + ini_passo, offset_cena + fim_passo, linha_ass))
     else:
-        palavras = fala_fallback.split()
+        palavras = [escapar_ass_texto(p) for p in fala_fallback.split() if p.strip()]
         pedacos = [" ".join(palavras[i : i + tamanho_grupo]) for i in range(0, len(palavras), tamanho_grupo)]
         total_letras = sum(len(p) for p in pedacos) or 1
         cursor = 0.0
@@ -291,6 +338,8 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
     barra = st.progress(0, text="Iniciando montagem...")
     status_box = st.empty()
     ajuste_seg = ajuste_sync_ms / 1000.0
+    modo_destaque_ativo = estilo_legenda == "Destaque branco/amarelo"
+    cor_destaque_ass = CORES_DESTAQUE[cor_destaque_nome]
 
     with tempfile.TemporaryDirectory() as tmpdir:
         clipes = []
@@ -340,6 +389,8 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
                 offset_cena=tempo_acumulado,
                 tamanho_grupo=palavras_por_bloco,
                 ajuste_seg=ajuste_seg,
+                modo_destaque=modo_destaque_ativo,
+                cor_destaque_ass=cor_destaque_ass,
             )
             entradas_dinamicas.extend(entradas_cena)
 
@@ -370,14 +421,14 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
         if usar_legendas:
             ass_path = os.path.join(tmpdir, "legendas.ass")
 
-            margem_v_ass = max(45, min(int(altura_legenda * 0.9), 220)) if LARGURA < ALTURA else 50
-            fonte_ass = max(30, min(int(tamanho_fonte * 1.85), 52)) if LARGURA < ALTURA else 36
+            margem_v_ass = max(45, min(int(altura_legenda * 0.9), 260)) if LARGURA < ALTURA else 50
+            fonte_ass = max(30, min(int(tamanho_fonte * 1.85), 54)) if LARGURA < ALTURA else 36
 
             cor_texto = CORES_LETRA[cor_letra_nome]
             cor_fundo_escolhida = CORES_FUNDO[cor_fundo_nome]
             sem_fundo = cor_fundo_nome.startswith("Sem fundo")
             border_style = 1 if sem_fundo else 3
-            espessura = (3 if LARGURA < ALTURA else 2) if sem_fundo else (11 if LARGURA < ALTURA else 8)
+            espessura = (4 if LARGURA < ALTURA else 2) if sem_fundo else (11 if LARGURA < ALTURA else 8)
             cor_borda = "&H00000000" if sem_fundo else cor_fundo_escolhida
             cor_caixa = "&H00000000" if sem_fundo else cor_fundo_escolhida
 
