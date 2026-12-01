@@ -30,6 +30,8 @@ CORES_FUNDO = {
     "Sem fundo (só contorno)": "&HFF000000",
 }
 
+MOVIMENTOS_DISPONIVEIS = ["auto", "zoom_in", "zoom_out", "pan_dir", "pan_esq", "ultrapassagem"]
+
 with st.sidebar:
     st.header("⚙️ Configurações")
     voz = st.selectbox(
@@ -47,6 +49,12 @@ with st.sidebar:
         ["Vertical 9:16 (Reels / Facebook)", "Horizontal 16:9 (YouTube / Feed)"],
         index=0,
     )
+    movimento_padrao = st.selectbox(
+        "Movimento padrão das cenas",
+        MOVIMENTOS_DISPONIVEIS,
+        index=0,
+        help="Use [ultrapassagem], [zoom_in], [zoom_out], [pan_dir] ou [pan_esq] no roteiro para definir por cena.",
+    )
     usar_legendas = st.checkbox("Embutir legendas no vídeo", value=True)
     palavras_por_bloco = st.slider("Palavras por legenda", min_value=1, max_value=3, value=2)
     cor_letra_nome = st.selectbox("Cor da letra", list(CORES_LETRA.keys()), index=0)
@@ -60,14 +68,60 @@ FPS = 30
 
 
 def parsear_cenas(texto: str):
-    padrao = re.compile(r"(?is)cena\s*(\d+)\s*:\s*(.*?)(?=(?:\ncena\s*\d+\s*:)|\Z)")
+    padrao = re.compile(r"(?is)cena\s*(\d+)(?:\s*\[([^\]]+)\])?\s*:\s*(.*?)(?=(?:\ncena\s*\d+(?:\s*\[[^\]]+\])?\s*:)|\Z)")
     encontrados = padrao.findall(texto.strip())
     mapa = {}
-    for num_str, fala in encontrados:
+    for num_str, tag_mov, fala in encontrados:
         fala_limpa = " ".join(fala.strip().split())
+        mov_limpo = (tag_mov or "").strip().lower()
+        if mov_limpo not in MOVIMENTOS_DISPONIVEIS:
+            mov_limpo = ""
         if fala_limpa:
-            mapa[int(num_str)] = fala_limpa
+            mapa[int(num_str)] = (fala_limpa, mov_limpo)
     return sorted(mapa.items(), key=lambda x: x[0])
+
+
+def resolver_movimento(mov_cena: str, mov_padrao: str, indice_zero: int) -> str:
+    escolha = mov_cena if mov_cena else mov_padrao
+    if escolha == "auto":
+        ciclo = ["zoom_in", "pan_dir", "zoom_out", "pan_esq"]
+        return ciclo[indice_zero % len(ciclo)]
+    return escolha
+
+
+def construir_vf_cena(movimento: str, largura: int, altura: int, frames_totais: int, fps: int) -> str:
+    base = f"scale={largura}:{altura}:force_original_aspect_ratio=increase,crop={largura}:{altura},"
+    d = max(frames_totais, 1)
+
+    if movimento == "zoom_out":
+        zp = (
+            f"zoompan=z='if(eq(on,1),1.12,max(zoom-0.0008,1.0))':"
+            f"d={d}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={largura}x{altura}:fps={fps}"
+        )
+    elif movimento == "pan_dir":
+        zp = (
+            f"zoompan=z='1.08':d={d}:"
+            f"x='(iw-iw/zoom)*(on/{max(d-1,1)})':y='ih/2-(ih/zoom/2)':s={largura}x{altura}:fps={fps}"
+        )
+    elif movimento == "pan_esq":
+        zp = (
+            f"zoompan=z='1.08':d={d}:"
+            f"x='(iw-iw/zoom)*(1-(on/{max(d-1,1)}))':y='ih/2-(ih/zoom/2)':s={largura}x{altura}:fps={fps}"
+        )
+    elif movimento == "ultrapassagem":
+        # Impulso progressivo simulando passagem/ultrapassagem com leve vibração de velocidade
+        zp = (
+            f"zoompan=z='min(1.03 + 0.14*pow(on/{max(d-1,1)}, 1.6), 1.18)':d={d}:"
+            f"x='(iw-iw/zoom)*(0.25 + 0.50*pow(on/{max(d-1,1)}, 1.3)) + 3*sin(on*1.4)':"
+            f"y='ih/2-(ih/zoom/2) + 2*cos(on*1.7)':s={largura}x{altura}:fps={fps}"
+        )
+    else:  # zoom_in
+        zp = (
+            f"zoompan=z='min(zoom+0.0007,1.10)':"
+            f"d={d}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={largura}x{altura}:fps={fps}"
+        )
+
+    return f"{base}{zp},format=yuv420p"
 
 
 def mapear_imagens_por_numero(arquivos_enviados):
@@ -181,9 +235,9 @@ def montar_legendas_da_cena(
 st.subheader("1️⃣ Roteiro por Cenas")
 aba_colar, aba_arquivo = st.tabs(["✍️ Colar Roteiro", "📄 Enviar arquivo .txt"])
 
-ROTEIRO_EXEMPLO = """Cena 1: Quando um carro de Fórmula 1 bate, os pilotos que vêm atrás precisam ser avisados na hora.
-Cena 2: O aviso chega ao cockpit com luzes amarelas e um sinal sonoro direto no ouvido do piloto.
-Cena 3: Painéis luminosos ao redor do circuito dividem a pista e alertam todo o pelotão."""
+ROTEIRO_EXEMPLO = """Cena 1 [zoom_in]: Quando um carro de Fórmula 1 bate, os pilotos que vêm atrás precisam ser avisados na hora.
+Cena 2 [ultrapassagem]: O aviso chega ao cockpit com luzes amarelas e um sinal sonoro direto no ouvido do piloto.
+Cena 3 [pan_dir]: Painéis luminosos ao redor do circuito dividem a pista e alertam todo o pelotão."""
 
 with aba_colar:
     roteiro_digitado = st.text_area(
@@ -244,8 +298,9 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
         tempo_acumulado = 0.0
         total_cenas = len(cenas_parseadas)
 
-        for idx_loop, (num_cena, fala) in enumerate(cenas_parseadas, start=1):
-            status_box.info(f"A processar Cena {num_cena} ({idx_loop}/{total_cenas})...")
+        for idx_loop, (num_cena, (fala, mov_cena)) in enumerate(cenas_parseadas, start=1):
+            mov_aplicado = resolver_movimento(mov_cena, movimento_padrao, idx_loop - 1)
+            status_box.info(f"A processar Cena {num_cena} ({idx_loop}/{total_cenas}) — movimento: {mov_aplicado}...")
             arq_img = mapa_imgs[num_cena]
             ext_img = os.path.splitext(arq_img.name)[1] or ".jpg"
             caminho_img = os.path.join(tmpdir, f"img_{num_cena}{ext_img}")
@@ -259,12 +314,7 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
             dur_mp3 = obter_duracao_midia(mp3_path)
             frames_totais = max(int(round(dur_mp3 * FPS)), 1)
 
-            vf = (
-                f"scale={LARGURA}:{ALTURA}:force_original_aspect_ratio=increase,"
-                f"crop={LARGURA}:{ALTURA},"
-                f"zoompan=z='min(zoom+0.0007,1.10)':d={frames_totais}:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={LARGURA}x{ALTURA}:fps={FPS},"
-                f"format=yuv420p"
-            )
+            vf = construir_vf_cena(mov_aplicado, LARGURA, ALTURA, frames_totais, FPS)
 
             cmd_cena = [
                 "ffmpeg", "-y",
