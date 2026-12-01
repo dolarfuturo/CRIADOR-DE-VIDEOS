@@ -51,9 +51,9 @@ with st.sidebar:
     palavras_por_bloco = st.slider("Palavras por legenda", min_value=1, max_value=3, value=2)
     cor_letra_nome = st.selectbox("Cor da letra", list(CORES_LETRA.keys()), index=0)
     cor_fundo_nome = st.selectbox("Cor de fundo da legenda", list(CORES_FUNDO.keys()), index=0)
-    tamanho_fonte = st.slider("Tamanho da legenda", min_value=14, max_value=30, value=20)
-    altura_legenda = st.slider("Altura da legenda (MarginV)", min_value=40, max_value=260, value=95)
-    ajuste_sync_ms = st.slider("Ajuste fino da legenda (ms)", min_value=-250, max_value=250, value=-40, step=10)
+    tamanho_fonte = st.slider("Tamanho da legenda", min_value=14, max_value=30, value=19)
+    altura_legenda = st.slider("Altura da legenda (MarginV)", min_value=30, max_value=260, value=75)
+    ajuste_sync_ms = st.slider("Ajuste fino da legenda (ms)", min_value=-350, max_value=350, value=-80, step=10)
 
 LARGURA, ALTURA = (1080, 1920) if "9:16" in formato else (1920, 1080)
 FPS = 30
@@ -279,7 +279,6 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
             subprocess.run(cmd_cena, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
             clipes.append(mp4_path)
 
-            # Usa a duração real do clipe gerado para não acumular atraso entre cenas
             dur_clipe_real = obter_duracao_midia(mp4_path)
 
             entradas_cena = montar_legendas_da_cena(
@@ -319,14 +318,14 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
         if usar_legendas:
             ass_path = os.path.join(tmpdir, "legendas.ass")
 
-            margem_v_ass = max(55, min(int(altura_legenda * 0.9), 220)) if LARGURA < ALTURA else 55
-            fonte_ass = max(32, min(int(tamanho_fonte * 1.9), 54)) if LARGURA < ALTURA else 36
+            margem_v_ass = max(45, min(int(altura_legenda * 0.9), 220)) if LARGURA < ALTURA else 50
+            fonte_ass = max(30, min(int(tamanho_fonte * 1.85), 52)) if LARGURA < ALTURA else 36
 
             cor_texto = CORES_LETRA[cor_letra_nome]
             cor_fundo_escolhida = CORES_FUNDO[cor_fundo_nome]
             sem_fundo = cor_fundo_nome.startswith("Sem fundo")
             border_style = 1 if sem_fundo else 3
-            espessura = (3 if LARGURA < ALTURA else 2) if sem_fundo else (12 if LARGURA < ALTURA else 8)
+            espessura = (3 if LARGURA < ALTURA else 2) if sem_fundo else (11 if LARGURA < ALTURA else 8)
             cor_borda = "&H00000000" if sem_fundo else cor_fundo_escolhida
             cor_caixa = "&H00000000" if sem_fundo else cor_fundo_escolhida
 
