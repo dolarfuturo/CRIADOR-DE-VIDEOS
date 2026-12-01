@@ -31,8 +31,9 @@ with st.sidebar:
         index=0,
     )
     usar_legendas = st.checkbox("Embutir legendas no vídeo", value=True)
+    palavras_por_bloco = st.slider("Palavras por legenda", min_value=1, max_value=3, value=2)
     tamanho_fonte = st.slider("Tamanho da legenda", min_value=14, max_value=30, value=20)
-    altura_legenda = st.slider("Altura da legenda (MarginV)", min_value=40, max_value=260, value=120)
+    altura_legenda = st.slider("Altura da legenda (MarginV)", min_value=40, max_value=260, value=95)
 
 LARGURA, ALTURA = (1080, 1920) if "9:16" in formato else (1920, 1080)
 FPS = 30
@@ -87,9 +88,25 @@ def formatar_tempo_ass(segundos: float) -> str:
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
-async def gerar_audio_cena(texto: str, caminho_mp3: str, voz_escolhida: str, rate_escolhido: str):
+async def gerar_audio_e_tempos(texto: str, caminho_mp3: str, voz_escolhida: str, rate_escolhido: str):
+    """Gera o MP3 e coleta os tempos reais (em segundos) de cada palavra falada."""
     com = edge_tts.Communicate(text=texto, voice=voz_escolhida, rate=rate_escolhido)
-    await com.save(caminho_mp3)
+    eventos_palavras = []
+
+    with open(caminho_mp3, "wb") as f_mp3:
+        async for chunk in com.stream():
+            tipo = chunk.get("type")
+            if tipo == "audio":
+                f_mp3.write(chunk["data"])
+            elif tipo == "WordBoundary":
+                # offset e duration vêm em ticks de 100 nanossegundos (1s = 10_000_000 ticks)
+                ini_s = chunk.get("offset", 0) / 10_000_000.0
+                dur_s = chunk.get("duration", 0) / 10_000_000.0
+                palavra = (chunk.get("text") or "").strip()
+                if palavra:
+                    eventos_palavras.append((ini_s, ini_s + max(dur_s, 0.08), palavra))
+
+    return eventos_palavras
 
 
 def rodar_async(coro):
@@ -102,6 +119,33 @@ def rodar_async(coro):
     except RuntimeError:
         pass
     return asyncio.run(coro)
+
+
+def montar_legendas_da_cena(eventos_palavras, fala_fallback: str, dur_audio: float, offset_cena: float, tamanho_grupo: int):
+    entradas = []
+
+    if eventos_palavras:
+        for i in range(0, len(eventos_palavras), tamanho_grupo):
+            grupo = eventos_palavras[i : i + tamanho_grupo]
+            texto_grupo = " ".join(p[2] for p in grupo)
+            ini_abs = offset_cena + grupo[0][0]
+            # Termina junto com a última palavra do grupo (sem ficar pendurado parado)
+            fim_abs = offset_cena + grupo[-1][1]
+            if fim_abs <= ini_abs:
+                fim_abs = ini_abs + 0.15
+            entradas.append((ini_abs, fim_abs, texto_grupo))
+    else:
+        # Fallback caso o WordBoundary não venha em algum ambiente
+        palavras = fala_fallback.split()
+        pedacos = [" ".join(palavras[i : i + tamanho_grupo]) for i in range(0, len(palavras), tamanho_grupo)]
+        total_letras = sum(len(p) for p in pedacos) or 1
+        cursor = offset_cena
+        for ped in pedacos:
+            dur_p = dur_audio * (len(ped) / total_letras)
+            entradas.append((cursor, cursor + dur_p, ped))
+            cursor += dur_p
+
+    return entradas
 
 
 st.subheader("1️⃣ Roteiro por Cenas")
@@ -180,24 +224,18 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
             mp3_path = os.path.join(tmpdir, f"cena_{num_cena}.mp3")
             mp4_path = os.path.join(tmpdir, f"cena_{num_cena}.mp4")
 
-            rodar_async(gerar_audio_cena(fala, mp3_path, voz, velocidade))
+            eventos_palavras = rodar_async(gerar_audio_e_tempos(fala, mp3_path, voz, velocidade))
             dur = obter_duracao_audio(mp3_path)
             frames_totais = max(int(dur * FPS), 1)
 
-            # Pequenos trechos de até 3 palavras para acompanhar a fala no ritmo
-            palavras = fala.split()
-            pedacos = [
-                " ".join(palavras[i : i + 3])
-                for i in range(0, len(palavras), 3)
-            ]
-            total_letras = sum(len(p) for p in pedacos) or 1
-            inicio_pedaco = tempo_acumulado
-
-            for ped in pedacos:
-                dur_ped = dur * (len(ped) / total_letras)
-                fim_ped = min(inicio_pedaco + dur_ped, tempo_acumulado + dur)
-                entradas_dinamicas.append((inicio_pedaco, fim_ped, ped))
-                inicio_pedaco = fim_ped
+            entradas_cena = montar_legendas_da_cena(
+                eventos_palavras=eventos_palavras,
+                fala_fallback=fala,
+                dur_audio=dur,
+                offset_cena=tempo_acumulado,
+                tamanho_grupo=palavras_por_bloco,
+            )
+            entradas_dinamicas.extend(entradas_cena)
 
             vf = (
                 f"scale={LARGURA}:{ALTURA}:force_original_aspect_ratio=increase,"
@@ -240,13 +278,12 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
         if usar_legendas:
             ass_path = os.path.join(tmpdir, "legendas.ass")
 
-            # Posição bem baixa no rodapé e tamanho compacto/legível
-            margem_v_ass = max(70, min(int(altura_legenda * 0.9), 220)) if LARGURA < ALTURA else 60
+            margem_v_ass = max(55, min(int(altura_legenda * 0.9), 220)) if LARGURA < ALTURA else 55
             fonte_ass = max(32, min(int(tamanho_fonte * 1.9), 54)) if LARGURA < ALTURA else 36
             espessura_caixa = 12 if LARGURA < ALTURA else 8
 
-            cor_texto = "&H00FFFFFF"        # Branco puro
-            cor_caixa = "&H38000000"        # Caixa escura bem legível (~78% opaca)
+            cor_texto = "&H00FFFFFF"
+            cor_caixa = "&H38000000"
             cor_borda_caixa = "&H38000000"
 
             cabecalho_ass = f"""[Script Info]
