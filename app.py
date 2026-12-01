@@ -76,36 +76,38 @@ def obter_duracao_audio(caminho_audio: str) -> float:
     return max(dur, 0.5)
 
 
-def formatar_tempo_srt(segundos: float) -> str:
-    ms_totais = max(int(round(segundos * 1000)), 0)
-    horas = ms_totais // 3_600_000
-    resto = ms_totais % 3_600_000
-    minutos = resto // 60_000
-    resto = resto % 60_000
-    segs = resto // 1000
-    ms = resto % 1000
-    return f"{horas:02d}:{minutos:02d}:{segs:02d},{ms:03d}"
-
-
-def quebrar_linhas_legenda(texto: str, max_chars: int = 32):
+def quebrar_linhas_legenda(texto: str, max_chars: int = 24):
     palavras = texto.split()
-    blocos = []
+    linhas = []
     linha_atual = ""
+
     for p in palavras:
         teste = f"{linha_atual} {p}".strip()
         if len(teste) <= max_chars:
             linha_atual = teste
         else:
             if linha_atual:
-                blocos.append(linha_atual)
+                linhas.append(linha_atual)
             linha_atual = p
-    if linha_atual:
-        blocos.append(linha_atual)
 
-    agrupados = []
-    for i in range(0, len(blocos), 2):
-        agrupados.append("\n".join(blocos[i : i + 2]))
-    return agrupados
+    if linha_atual:
+        linhas.append(linha_atual)
+
+    blocos = []
+    for i in range(0, len(linhas), 2):
+        blocos.append("\n".join(linhas[i : i + 2]))
+    return blocos
+
+
+def formatar_tempo_ass(segundos: float) -> str:
+    cs_totais = max(int(round(segundos * 100)), 0)
+    h = cs_totais // 360000
+    resto = cs_totais % 360000
+    m = resto // 6000
+    resto = resto % 6000
+    s = resto // 100
+    cs = resto % 100
+    return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
 async def gerar_audio_cena(texto: str, caminho_mp3: str, voz_escolhida: str, rate_escolhido: str):
@@ -186,9 +188,8 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
 
     with tempfile.TemporaryDirectory() as tmpdir:
         clipes = []
-        entradas_srt = []
+        entradas_leg = []
         tempo_acumulado = 0.0
-        contador_srt = 1
         total_cenas = len(cenas_parseadas)
 
         for idx_loop, (num_cena, fala) in enumerate(cenas_parseadas, start=1):
@@ -206,7 +207,7 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
             dur = obter_duracao_audio(mp3_path)
             frames_totais = max(int(dur * FPS), 1)
 
-            blocos_leg = quebrar_linhas_legenda(fala, max_chars=32 if LARGURA < ALTURA else 48)
+            blocos_leg = quebrar_linhas_legenda(fala, max_chars=24 if LARGURA < ALTURA else 44)
             total_chars = sum(len(b.replace("\n", " ")) for b in blocos_leg) or 1
             cursor_cena = tempo_acumulado
 
@@ -215,8 +216,7 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
                 dur_bloco = dur * (chars_b / total_chars)
                 inicio_b = cursor_cena
                 fim_b = min(cursor_cena + dur_bloco, tempo_acumulado + dur)
-                entradas_srt.append((contador_srt, inicio_b, fim_b, b))
-                contador_srt += 1
+                entradas_leg.append((inicio_b, fim_b, b))
                 cursor_cena = fim_b
 
             vf = (
@@ -258,24 +258,43 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
 
         video_saida = os.path.join(tmpdir, "video_final.mp4")
         if usar_legendas:
-            srt_path = os.path.join(tmpdir, "legendas.srt")
-            with open(srt_path, "w", encoding="utf-8") as f:
-                for num_leg, ini, fim, txt in entradas_srt:
-                    f.write(f"{num_leg}\n")
-                    f.write(f"{formatar_tempo_srt(ini)} --> {formatar_tempo_srt(fim)}\n")
-                    f.write(f"{txt}\n\n")
+            ass_path = os.path.join(tmpdir, "legendas.ass")
 
-            estilo = (
-                f"FontName=DejaVu Sans,FontSize={tamanho_fonte},PrimaryColour=&H00FFFFFF,"
-                f"OutlineColour=&H00000000,BackColour=&H80000000,"
-                f"BorderStyle=4,Outline=2,Shadow=0,MarginV={altura_legenda},Alignment=2"
-            )
-            srt_escaped = srt_path.replace("\\", "/").replace(":", "\\:")
+            fonte_ass = int(tamanho_fonte * 2.35) if LARGURA < ALTURA else int(tamanho_fonte * 1.8)
+            margem_v_ass = int(altura_legenda * 2.1) if LARGURA < ALTURA else int(altura_legenda * 1.2)
+            espessura_caixa = 18 if LARGURA < ALTURA else 12
+
+            cor_texto = "&H00FFFFFF"        # Branco puro
+            cor_caixa = "&H28000000"        # Fundo escuro bem contrastado (~84% opaco)
+            cor_borda_caixa = "&H28000000"
+
+            cabecalho_ass = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {LARGURA}
+PlayResY: {ALTURA}
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: CaixaRodape,DejaVu Sans,{fonte_ass},{cor_texto},{cor_texto},{cor_borda_caixa},{cor_caixa},-1,0,0,0,100,100,0,0,3,{espessura_caixa},0,2,70,70,{margem_v_ass},1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+
+            with open(ass_path, "w", encoding="utf-8") as f:
+                f.write(cabecalho_ass)
+                for ini, fim, txt in entradas_leg:
+                    txt_ass = txt.replace("\n", "\\N")
+                    f.write(f"Dialogue: 0,{formatar_tempo_ass(ini)},{formatar_tempo_ass(fim)},CaixaRodape,,0,0,0,,{txt_ass}\n")
+
+            ass_escaped = ass_path.replace("\\", "/").replace(":", "\\:")
             subprocess.run(
                 [
                     "ffmpeg", "-y",
                     "-i", video_bruto,
-                    "-vf", f"subtitles='{srt_escaped}':force_style='{estilo}'",
+                    "-vf", f"ass='{ass_escaped}'",
                     "-c:v", "libx264", "-preset", "fast", "-crf", "22",
                     "-c:a", "copy",
                     video_saida,
