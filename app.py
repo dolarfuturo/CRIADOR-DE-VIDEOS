@@ -13,6 +13,23 @@ st.set_page_config(page_title="Gerador de Vídeos por Cenas", page_icon="🎬", 
 st.title("🎬 Gerador de Vídeos por Cenas")
 st.caption("Envie o roteiro numerado + imagens das cenas para gerar o vídeo com narração e legendas.")
 
+CORES_LETRA = {
+    "Branco": "&H00FFFFFF",
+    "Amarelo": "&H0000FFFF",
+    "Ciano": "&H00FFFF00",
+    "Verde": "&H0000FF00",
+    "Preto": "&H00000000",
+}
+
+CORES_FUNDO = {
+    "Preto (forte)": "&H28000000",
+    "Preto (médio)": "&H66000000",
+    "Preto (leve)": "&H99000000",
+    "Azul escuro": "&H38401000",
+    "Vinho / Vermelho escuro": "&H38000045",
+    "Sem fundo (só contorno)": "&HFF000000",
+}
+
 with st.sidebar:
     st.header("⚙️ Configurações")
     voz = st.selectbox(
@@ -32,12 +49,14 @@ with st.sidebar:
     )
     usar_legendas = st.checkbox("Embutir legendas no vídeo", value=True)
     palavras_por_bloco = st.slider("Palavras por legenda", min_value=1, max_value=3, value=2)
+    cor_letra_nome = st.selectbox("Cor da letra", list(CORES_LETRA.keys()), index=0)
+    cor_fundo_nome = st.selectbox("Cor de fundo da legenda", list(CORES_FUNDO.keys()), index=0)
     tamanho_fonte = st.slider("Tamanho da legenda", min_value=14, max_value=30, value=20)
     altura_legenda = st.slider("Altura da legenda (MarginV)", min_value=40, max_value=260, value=95)
+    ajuste_sync_ms = st.slider("Ajuste fino da legenda (ms)", min_value=-250, max_value=250, value=-40, step=10)
 
 LARGURA, ALTURA = (1080, 1920) if "9:16" in formato else (1920, 1080)
 FPS = 30
-PAUSA_ENTRE_CENAS_SEG = 0.18
 
 
 def parsear_cenas(texto: str):
@@ -63,13 +82,13 @@ def mapear_imagens_por_numero(arquivos_enviados):
     return mapa_num
 
 
-def obter_duracao_audio(caminho_audio: str) -> float:
+def obter_duracao_midia(caminho_arquivo: str) -> float:
     cmd = [
         "ffprobe",
         "-v", "error",
         "-show_entries", "format=duration",
         "-of", "json",
-        caminho_audio,
+        caminho_arquivo,
     ]
     res = subprocess.run(cmd, capture_output=True, text=True, check=True)
     dados = json.loads(res.stdout)
@@ -89,7 +108,7 @@ def formatar_tempo_ass(segundos: float) -> str:
 
 
 async def gerar_audio_e_tempos(texto: str, caminho_mp3: str, voz_escolhida: str, rate_escolhido: str):
-    """Gera o MP3 e coleta os tempos reais (em segundos) de cada palavra falada."""
+    """Gera o MP3 e captura o tempo real de cada palavra falada."""
     com = edge_tts.Communicate(text=texto, voice=voz_escolhida, rate=rate_escolhido)
     eventos_palavras = []
 
@@ -99,12 +118,11 @@ async def gerar_audio_e_tempos(texto: str, caminho_mp3: str, voz_escolhida: str,
             if tipo == "audio":
                 f_mp3.write(chunk["data"])
             elif tipo == "WordBoundary":
-                # offset e duration vêm em ticks de 100 nanossegundos (1s = 10_000_000 ticks)
                 ini_s = chunk.get("offset", 0) / 10_000_000.0
                 dur_s = chunk.get("duration", 0) / 10_000_000.0
                 palavra = (chunk.get("text") or "").strip()
                 if palavra:
-                    eventos_palavras.append((ini_s, ini_s + max(dur_s, 0.08), palavra))
+                    eventos_palavras.append((ini_s, ini_s + max(dur_s, 0.06), palavra))
 
     return eventos_palavras
 
@@ -121,28 +139,40 @@ def rodar_async(coro):
     return asyncio.run(coro)
 
 
-def montar_legendas_da_cena(eventos_palavras, fala_fallback: str, dur_audio: float, offset_cena: float, tamanho_grupo: int):
+def montar_legendas_da_cena(
+    eventos_palavras,
+    fala_fallback: str,
+    dur_mp3: float,
+    dur_clipe_real: float,
+    offset_cena: float,
+    tamanho_grupo: int,
+    ajuste_seg: float,
+):
     entradas = []
+    escala = dur_clipe_real / max(dur_mp3, 0.01)
 
     if eventos_palavras:
         for i in range(0, len(eventos_palavras), tamanho_grupo):
             grupo = eventos_palavras[i : i + tamanho_grupo]
             texto_grupo = " ".join(p[2] for p in grupo)
-            ini_abs = offset_cena + grupo[0][0]
-            # Termina junto com a última palavra do grupo (sem ficar pendurado parado)
-            fim_abs = offset_cena + grupo[-1][1]
-            if fim_abs <= ini_abs:
-                fim_abs = ini_abs + 0.15
-            entradas.append((ini_abs, fim_abs, texto_grupo))
+
+            ini_rel = (grupo[0][0] * escala) + ajuste_seg
+            fim_rel = (grupo[-1][1] * escala) + ajuste_seg
+
+            ini_rel = max(0.0, min(ini_rel, dur_clipe_real))
+            fim_rel = max(ini_rel + 0.08, min(fim_rel, dur_clipe_real))
+
+            entradas.append((offset_cena + ini_rel, offset_cena + fim_rel, texto_grupo))
     else:
-        # Fallback caso o WordBoundary não venha em algum ambiente
         palavras = fala_fallback.split()
         pedacos = [" ".join(palavras[i : i + tamanho_grupo]) for i in range(0, len(palavras), tamanho_grupo)]
         total_letras = sum(len(p) for p in pedacos) or 1
-        cursor = offset_cena
+        cursor = 0.0
         for ped in pedacos:
-            dur_p = dur_audio * (len(ped) / total_letras)
-            entradas.append((cursor, cursor + dur_p, ped))
+            dur_p = dur_clipe_real * (len(ped) / total_letras)
+            ini_rel = max(0.0, cursor + ajuste_seg)
+            fim_rel = max(ini_rel + 0.08, min(cursor + dur_p + ajuste_seg, dur_clipe_real))
+            entradas.append((offset_cena + ini_rel, offset_cena + fim_rel, ped))
             cursor += dur_p
 
     return entradas
@@ -206,6 +236,7 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
 
     barra = st.progress(0, text="Iniciando montagem...")
     status_box = st.empty()
+    ajuste_seg = ajuste_sync_ms / 1000.0
 
     with tempfile.TemporaryDirectory() as tmpdir:
         clipes = []
@@ -225,17 +256,8 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
             mp4_path = os.path.join(tmpdir, f"cena_{num_cena}.mp4")
 
             eventos_palavras = rodar_async(gerar_audio_e_tempos(fala, mp3_path, voz, velocidade))
-            dur = obter_duracao_audio(mp3_path)
-            frames_totais = max(int(dur * FPS), 1)
-
-            entradas_cena = montar_legendas_da_cena(
-                eventos_palavras=eventos_palavras,
-                fala_fallback=fala,
-                dur_audio=dur,
-                offset_cena=tempo_acumulado,
-                tamanho_grupo=palavras_por_bloco,
-            )
-            entradas_dinamicas.extend(entradas_cena)
+            dur_mp3 = obter_duracao_midia(mp3_path)
+            frames_totais = max(int(dur_mp3 * FPS), 1)
 
             vf = (
                 f"scale={LARGURA}:{ALTURA}:force_original_aspect_ratio=increase,"
@@ -249,7 +271,7 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
                 "-loop", "1", "-i", caminho_img,
                 "-i", mp3_path,
                 "-vf", vf,
-                "-t", f"{dur:.3f}",
+                "-t", f"{dur_mp3:.3f}",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
                 "-c:a", "aac", "-b:a", "192k",
                 mp4_path,
@@ -257,7 +279,21 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
             subprocess.run(cmd_cena, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
             clipes.append(mp4_path)
 
-            tempo_acumulado += dur + PAUSA_ENTRE_CENAS_SEG
+            # Usa a duração real do clipe gerado para não acumular atraso entre cenas
+            dur_clipe_real = obter_duracao_midia(mp4_path)
+
+            entradas_cena = montar_legendas_da_cena(
+                eventos_palavras=eventos_palavras,
+                fala_fallback=fala,
+                dur_mp3=dur_mp3,
+                dur_clipe_real=dur_clipe_real,
+                offset_cena=tempo_acumulado,
+                tamanho_grupo=palavras_por_bloco,
+                ajuste_seg=ajuste_seg,
+            )
+            entradas_dinamicas.extend(entradas_cena)
+
+            tempo_acumulado += dur_clipe_real
             barra.progress(int((idx_loop / total_cenas) * 80), text=f"Cena {num_cena} concluída...")
 
         status_box.info("A unir cenas e a finalizar o vídeo...")
@@ -268,7 +304,12 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
 
         video_bruto = os.path.join(tmpdir, "video_bruto.mp4")
         subprocess.run(
-            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", lista_txt, "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", video_bruto],
+            [
+                "ffmpeg", "-y",
+                "-f", "concat", "-safe", "0", "-i", lista_txt,
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                video_bruto,
+            ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=True,
@@ -280,11 +321,14 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
 
             margem_v_ass = max(55, min(int(altura_legenda * 0.9), 220)) if LARGURA < ALTURA else 55
             fonte_ass = max(32, min(int(tamanho_fonte * 1.9), 54)) if LARGURA < ALTURA else 36
-            espessura_caixa = 12 if LARGURA < ALTURA else 8
 
-            cor_texto = "&H00FFFFFF"
-            cor_caixa = "&H38000000"
-            cor_borda_caixa = "&H38000000"
+            cor_texto = CORES_LETRA[cor_letra_nome]
+            cor_fundo_escolhida = CORES_FUNDO[cor_fundo_nome]
+            sem_fundo = cor_fundo_nome.startswith("Sem fundo")
+            border_style = 1 if sem_fundo else 3
+            espessura = (3 if LARGURA < ALTURA else 2) if sem_fundo else (12 if LARGURA < ALTURA else 8)
+            cor_borda = "&H00000000" if sem_fundo else cor_fundo_escolhida
+            cor_caixa = "&H00000000" if sem_fundo else cor_fundo_escolhida
 
             cabecalho_ass = f"""[Script Info]
 ScriptType: v4.00+
@@ -295,7 +339,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: RodapeCaixa,DejaVu Sans,{fonte_ass},{cor_texto},{cor_texto},{cor_borda_caixa},{cor_caixa},-1,0,0,0,100,100,0,0,3,{espessura_caixa},0,2,60,60,{margem_v_ass},1
+Style: RodapeCaixa,DejaVu Sans,{fonte_ass},{cor_texto},{cor_texto},{cor_borda},{cor_caixa},-1,0,0,0,100,100,0,0,{border_style},{espessura},0,2,60,60,{margem_v_ass},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
