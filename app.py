@@ -76,7 +76,7 @@ with st.sidebar:
     palavras_por_bloco = st.slider("Palavras por legenda", min_value=1, max_value=4, value=3)
     cor_letra_nome = st.selectbox("Cor base da letra", list(CORES_LETRA.keys()), index=0)
     cor_fundo_nome = st.selectbox("Cor de fundo da legenda", list(CORES_FUNDO.keys()), index=5)
-    tamanho_fonte = st.slider("Tamanho da legenda", min_value=14, max_value=30, value=20)
+    tamanho_fonte = st.slider("Tamanho da legenda", min_value=20, max_value=60, value=38)
     altura_legenda = st.slider("Altura da legenda (MarginV)", min_value=30, max_value=260, value=110)
     ajuste_sync_ms = st.slider("Ajuste fino da legenda (ms)", min_value=-350, max_value=350, value=-80, step=10)
 
@@ -424,14 +424,14 @@ if st.button("🚀 Gerar Vídeo Completo", type="primary", use_container_width=T
         if usar_legendas:
             ass_path = os.path.join(tmpdir, "legendas.ass")
 
-            margem_v_ass = max(45, min(int(altura_legenda * 0.9), 260)) if LARGURA < ALTURA else 50
-            fonte_ass = max(30, min(int(tamanho_fonte * 1.85), 54)) if LARGURA < ALTURA else 36
+            margem_v_ass = max(50, min(int(altura_legenda * 0.9), 300)) if LARGURA < ALTURA else 50
+            fonte_ass = max(42, min(int(tamanho_fonte * 2.1), 92)) if LARGURA < ALTURA else 44
 
             cor_fundo_escolhida = CORES_FUNDO[cor_fundo_nome]
             sem_fundo = cor_fundo_nome.startswith("Sem fundo") or modo_destaque_ativo
             border_style = 1 if sem_fundo else 3
-            espessura = (4 if LARGURA < ALTURA else 2) if modo_destaque_ativo else ((3 if LARGURA < ALTURA else 2) if sem_fundo else (11 if LARGURA < ALTURA else 8))
-            sombra = 2 if modo_destaque_ativo else 0
+            espessura = (7 if LARGURA < ALTURA else 4) if modo_destaque_ativo else ((5 if LARGURA < ALTURA else 3) if sem_fundo else (12 if LARGURA < ALTURA else 8))
+            sombra = 3 if modo_destaque_ativo else 0
             cor_borda = "&H00000000&" if sem_fundo else cor_fundo_escolhida
             cor_caixa = "&H00000000&" if sem_fundo else cor_fundo_escolhida
 
@@ -444,7 +444,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: RodapeCaixa,DejaVu Sans,{fonte_ass},{cor_base_ass},{cor_base_ass},{cor_borda},{cor_caixa},-1,0,0,0,100,100,0,0,{border_style},{espessura},{sombra},2,60,60,{margem_v_ass},1
+Style: RodapeCaixa,DejaVu Sans,{fonte_ass},{cor_base_ass},{cor_base_ass},{cor_borda},{cor_caixa},-1,0,0,0,100,100,0,0,{border_style},{espessura},{sombra},2,45,45,{margem_v_ass},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
